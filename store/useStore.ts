@@ -138,11 +138,38 @@ function aplicarRegraMulher(
   for (let i = 0; i < limite; i++) {
     const entrante = filaAtual[i];
     if (entrante.congelado || entrante.jogadores.length === 0 || temMulher(entrante)) continue;
+    const idxHomem = entrante.jogadores.length - 1;
+    const homem = entrante.jogadores[idxHomem];
+
+    let idxOrigem = -1;
+    for (let k = filaAtual.length - 1; k >= limite; k--) {
+      if (!filaAtual[k].congelado && temMulher(filaAtual[k])) {
+        idxOrigem = k;
+        break;
+      }
+    }
+
+    if (idxOrigem >= 0) {
+      const origem = filaAtual[idxOrigem];
+      const idxMulherOrigem = origem.jogadores.findIndex((j) => j.mulher);
+      const mulherOrigem = origem.jogadores[idxMulherOrigem];
+      trocas.push(
+        `⭐ ${mulherOrigem.nome} (que esperava no Time ${origem.numero}) foi para o Time ${entrante.numero}; ${homem.nome} fez o caminho inverso (regra de 1 mulher por time)`
+      );
+      filaAtual[idxOrigem] = {
+        ...origem,
+        jogadores: origem.jogadores.map((j, k) => (k === idxMulherOrigem ? homem : j)),
+      };
+      filaAtual[i] = {
+        ...entrante,
+        jogadores: entrante.jogadores.map((j, k) => (k === idxHomem ? mulherOrigem : j)),
+      };
+      continue;
+    }
+
     const idxMulher = perdedorAtual.jogadores.findIndex((j) => j.mulher);
     if (idxMulher < 0) break;
-    const idxHomem = entrante.jogadores.length - 1;
     const mulher = perdedorAtual.jogadores[idxMulher];
-    const homem = entrante.jogadores[idxHomem];
     trocas.push(
       `⭐ ${mulher.nome} saiu do Time ${perdedor.numero} e foi para o Time ${entrante.numero}; ${homem.nome} fez o caminho inverso (regra de 1 mulher por time)`
     );
@@ -195,7 +222,7 @@ function atualizarRankingTimes(rankingTimes: RankingTime[], vencedor: Time): Ran
 }
 
 function completarTimeIncompleto(
-  perdedor: Time, fila: Time[], jogadoresPorTime: number
+  perdedor: Time, fila: Time[], jogadoresPorTime: number, priorizarMulher: boolean
 ): { perdedorFinal: Time; filaFinal: Time[] } {
   if (fila.length === 0) return { perdedorFinal: perdedor, filaFinal: fila };
   let filaWork = [...fila];
@@ -206,8 +233,12 @@ function completarTimeIncompleto(
     if (perdedorAtual.jogadores.length === 0) break;
     const faltam = jogadoresPorTime - filaWork[i].jogadores.length;
     const qtdEmprestar = Math.min(faltam, perdedorAtual.jogadores.length);
-    const emprestados = perdedorAtual.jogadores.slice(0, qtdEmprestar);
-    perdedorAtual = { ...perdedorAtual, jogadores: perdedorAtual.jogadores.slice(qtdEmprestar) };
+    let doadores = perdedorAtual.jogadores;
+    if (priorizarMulher && !temMulher(filaWork[i])) {
+      doadores = [...doadores.filter((j) => j.mulher), ...doadores.filter((j) => !j.mulher)];
+    }
+    const emprestados = doadores.slice(0, qtdEmprestar);
+    perdedorAtual = { ...perdedorAtual, jogadores: doadores.slice(qtdEmprestar) };
     filaWork[i] = { ...filaWork[i], jogadores: [...filaWork[i].jogadores, ...emprestados] };
   }
   return { perdedorFinal: perdedorAtual, filaFinal: filaWork };
@@ -500,20 +531,20 @@ export const useStore = create<StoreState>((set, get) => ({
         const regra = aplicarRegraMulher(perdedor, filaSemCongelado, 2, s.regras.mulher);
         regra.trocas.forEach((t) => eventosNovos.push(evento(t)));
         const filaRestante = regra.fila.slice(2);
-        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, filaRestante, s.jogadoresPorTime);
+        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, filaRestante, s.jogadoresPorTime, s.regras.mulher);
         proximoT1 = regra.fila[0] ? paraQuadra(regra.fila[0]) : null;
         proximoT2 = regra.fila[1] ? paraQuadra(regra.fila[1]) : null;
         filaAtualizada = [timeCongelado, ...filaFinal, ...(perdedorFinal.jogadores.length > 0 ? [perdedorFinal] : [])];
       } else if (timeCongeladoEsperando) {
         eventosNovos.push(evento(`❄️ Time ${timeCongeladoEsperando.numero} voltou do congelamento para a quadra`));
-        const { perdedorFinal, filaFinal } = completarTimeIncompleto(perdedor, filaSemCongelado, s.jogadoresPorTime);
+        const { perdedorFinal, filaFinal } = completarTimeIncompleto(perdedor, filaSemCongelado, s.jogadoresPorTime, s.regras.mulher);
         filaAtualizada = [...filaFinal, ...(perdedorFinal.jogadores.length > 0 ? [perdedorFinal] : [])];
         proximoT1 = paraQuadra(timeCongeladoEsperando);
         proximoT2 = vencedorAtualizado;
       } else {
         const regra = aplicarRegraMulher(perdedor, filaSemCongelado, 1, s.regras.mulher);
         regra.trocas.forEach((t) => eventosNovos.push(evento(t)));
-        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, regra.fila, s.jogadoresPorTime);
+        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, regra.fila, s.jogadoresPorTime, s.regras.mulher);
         let filaComTodos = [...filaFinal];
         if (perdedorFinal.jogadores.length > 0) filaComTodos.push(perdedorFinal);
         const idxCompleto = filaComTodos.findIndex(t => !t.congelado && t.jogadores.length >= s.jogadoresPorTime);
