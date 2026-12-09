@@ -95,6 +95,69 @@ function temMulher(time: Time): boolean {
   return time.jogadores.some((j) => j.mulher);
 }
 
+function contarMulheres(time: Time): number {
+  return time.jogadores.filter((j) => j.mulher).length;
+}
+
+function equilibrarFila(
+  fila: Time[], ativo: boolean
+): { fila: Time[]; trocas: string[] } {
+  const trocas: string[] = [];
+  if (!ativo) return { fila, trocas };
+  const atual = [...fila];
+
+  for (let i = 0; i < atual.length; i++) {
+    if (atual[i].congelado) continue;
+
+    let sobrando = contarMulheres(atual[i]) - 1;
+    while (sobrando > 0) {
+      let idxDoador = -1;
+      for (let j = i + 1; j < atual.length; j++) {
+        if (!atual[j].congelado && atual[j].jogadores.length > 0 && !temMulher(atual[j])) {
+          idxDoador = j;
+          break;
+        }
+      }
+      if (idxDoador < 0) break;
+
+      const time = atual[i];
+      const doador = atual[idxDoador];
+      const qtd = Math.min(sobrando, doador.jogadores.length);
+
+      const idxsMulheres: number[] = [];
+      for (let k = time.jogadores.length - 1; k >= 0 && idxsMulheres.length < qtd; k--) {
+        if (time.jogadores[k].mulher) idxsMulheres.push(k);
+      }
+      const idxsHomens: number[] = [];
+      for (let k = doador.jogadores.length - 1; k >= 0 && idxsHomens.length < qtd; k--) {
+        idxsHomens.push(k);
+      }
+
+      const mulheres = idxsMulheres.map((k) => time.jogadores[k]);
+      const homens = idxsHomens.map((k) => doador.jogadores[k]);
+
+      const novosJogadoresTime = time.jogadores.map((j, k) => {
+        const pos = idxsMulheres.indexOf(k);
+        return pos >= 0 ? homens[pos] : j;
+      });
+      const novosJogadoresDoador = doador.jogadores.map((j, k) => {
+        const pos = idxsHomens.indexOf(k);
+        return pos >= 0 ? mulheres[pos] : j;
+      });
+
+      trocas.push(
+        `⚖️ Time ${time.numero} tinha ${sobrando + 1} mulheres: ${homens.map((h) => h.nome).join(' e ')} subiu para completar o time, e ${mulheres.map((m) => m.nome).join(' e ')} desceu para o Time ${doador.numero} (regra de 1 mulher por time)`
+      );
+
+      atual[i] = { ...time, jogadores: novosJogadoresTime };
+      atual[idxDoador] = { ...doador, jogadores: novosJogadoresDoador };
+      sobrando -= qtd;
+    }
+  }
+
+  return { fila: atual, trocas };
+}
+
 function montarTimes(jogadores: Jogador[], porTime: number, exigirMulher: boolean): Time[] {
   const qtd = Math.ceil(jogadores.length / porTime);
   const grupos: Jogador[][] = Array.from({ length: qtd }, () => []);
@@ -114,7 +177,7 @@ function montarTimes(jogadores: Jogador[], porTime: number, exigirMulher: boolea
     }
   }
 
-  return grupos
+  const times: Time[] = grupos
     .filter((g) => g.length > 0)
     .map((grupo, idx) => ({
       id: gerarId(),
@@ -124,6 +187,8 @@ function montarTimes(jogadores: Jogador[], porTime: number, exigirMulher: boolea
       vitoriasSeguidas: 0,
       congelado: false,
     }));
+
+  return equilibrarFila(times, exigirMulher).fila;
 }
 
 function aplicarRegraMulher(
@@ -234,8 +299,10 @@ function completarTimeIncompleto(
     const faltam = jogadoresPorTime - filaWork[i].jogadores.length;
     const qtdEmprestar = Math.min(faltam, perdedorAtual.jogadores.length);
     let doadores = perdedorAtual.jogadores;
-    if (priorizarMulher && !temMulher(filaWork[i])) {
-      doadores = [...doadores.filter((j) => j.mulher), ...doadores.filter((j) => !j.mulher)];
+    if (priorizarMulher) {
+      const mulheres = doadores.filter((j) => j.mulher);
+      const homens = doadores.filter((j) => !j.mulher);
+      doadores = temMulher(filaWork[i]) ? [...homens, ...mulheres] : [...mulheres, ...homens];
     }
     const emprestados = doadores.slice(0, qtdEmprestar);
     perdedorAtual = { ...perdedorAtual, jogadores: doadores.slice(qtdEmprestar) };
@@ -514,7 +581,11 @@ export const useStore = create<StoreState>((set, get) => ({
       const rankingTimes = atualizarRankingTimes(s.rankingTimes, vencedorAtualizado);
       const filaOriginal = [...s.fila];
       const timeCongeladoEsperando = filaOriginal[0]?.congelado ? filaOriginal[0] : null;
-      const filaSemCongelado = filaOriginal.filter(t => !t.congelado);
+      const filaSemCongeladoBruta = filaOriginal.filter(t => !t.congelado);
+
+      const equilibrioInicio = equilibrarFila(filaSemCongeladoBruta, s.regras.mulher);
+      equilibrioInicio.trocas.forEach((t) => eventosNovos.push(evento(t)));
+      const filaSemCongelado = equilibrioInicio.fila;
 
       const timesCompletos = [t1, t2, ...filaOriginal].filter(
         t => t.jogadores.length >= s.jogadoresPorTime
@@ -555,6 +626,10 @@ export const useStore = create<StoreState>((set, get) => ({
         proximoT1 = vencedorAtualizado;
         filaAtualizada = filaComTodos;
       }
+
+      const equilibrioFim = equilibrarFila(filaAtualizada, s.regras.mulher);
+      equilibrioFim.trocas.forEach((t) => eventosNovos.push(evento(t)));
+      filaAtualizada = equilibrioFim.fila;
 
       if (proximoT1 && proximoT2) {
         eventosNovos.push(evento(`⚡ Em quadra: ${descreverTime(proximoT1)} × ${descreverTime(proximoT2)}`));
