@@ -1,30 +1,46 @@
 import { create } from 'zustand';
 import { Jogador, Time, RankingJogador, RankingTime } from '../types';
-import { ref, set } from 'firebase/database';
-import { db } from './firebase';
 
 const MAX_SNAPSHOTS = 5;
+
+export interface Regras {
+  congelar: boolean;
+  senha: boolean;
+  mulher: boolean;
+}
+
+export interface Evento {
+  id: string;
+  hora: number;
+  texto: string;
+}
+
+const REGRAS_PADRAO: Regras = { congelar: true, senha: true, mulher: false };
 
 interface StoreState {
   jogadores: Jogador[];
   peladaIniciada: boolean;
   jogadoresPorTime: number;
+  regras: Regras;
   fila: Time[];
   timeEmQuadra1: Time | null;
   timeEmQuadra2: Time | null;
   rankingJogadores: RankingJogador[];
   rankingTimes: RankingTime[];
   historicoSnapshots: Partial<StoreState>[];
+  eventos: Evento[];
   senhaAdmin: string | null;
 
-  adicionarJogador: (nome: string) => void;
-  editarJogador: (id: string, novoNome: string) => void;
+  adicionarJogador: (nome: string, mulher?: boolean) => void;
+  editarJogador: (id: string, novoNome: string, mulher?: boolean) => void;
   removerJogador: (id: string) => void;
-  iniciarPelada: (jogadoresPorTime: number, senha: string) => void;
+  iniciarPelada: (jogadoresPorTime: number, regras: Regras, senha: string | null) => void;
   remontarTimes: (jogadoresPorTime: number) => void;
+  atualizarRegras: (regras: Regras, novaSenha: string | null) => void;
   registrarVitoria: (timeVencedorId: string) => void;
   desfazerUltimaVitoria: () => void;
   substituirJogador: (timeId: string, jogadorSaiId: string, jogadorEntraId: string) => void;
+  trocarJogadores: (timeAId: string, jogadorAId: string, timeBId: string, jogadorBId: string) => void;
   moverJogadorParaFila: (timeId: string, jogadorId: string) => void;
   moverJogadorParaFilaComSubstituto: (timeId: string, jogadorId: string) => void;
   encerrarPelada: () => void;
@@ -35,13 +51,29 @@ function gerarId(): string {
   return Math.random().toString(36).substring(2, 10);
 }
 
+function evento(texto: string): Evento {
+  return { id: gerarId(), hora: Date.now(), texto };
+}
+
+function nomes(time: Time): string {
+  return time.jogadores.map((j) => j.nome).join(', ');
+}
+
+function descreverTime(time: Time): string {
+  return `Time ${time.numero} (${nomes(time)})`;
+}
+
+function descreverRegras(r: Regras): string {
+  return `congelar ${r.congelar ? 'ligado' : 'desligado'}, senha ${r.senha ? 'ligada' : 'desligada'}, 1 mulher por time ${r.mulher ? 'ligado' : 'desligado'}`;
+}
+
 function salvar(state: Partial<StoreState>) {
   try {
     const atual = carregar();
     const novo = { ...atual, ...state };
     const { adicionarJogador, editarJogador, removerJogador,
-      iniciarPelada, remontarTimes, registrarVitoria, substituirJogador,
-      moverJogadorParaFila, moverJogadorParaFilaComSubstituto,
+      iniciarPelada, remontarTimes, atualizarRegras, registrarVitoria, substituirJogador,
+      trocarJogadores, moverJogadorParaFila, moverJogadorParaFilaComSubstituto,
       encerrarPelada, desfazerUltimaVitoria, validarSenha, ...dados } = novo as any;
     localStorage.setItem('matchpoint-storage', JSON.stringify(dados));
   } catch (e) { }
@@ -57,6 +89,74 @@ function carregar() {
 
 function paraQuadra(time: Time): Time {
   return { ...time, vitoriasSeguidas: 0, congelado: false };
+}
+
+function temMulher(time: Time): boolean {
+  return time.jogadores.some((j) => j.mulher);
+}
+
+function montarTimes(jogadores: Jogador[], porTime: number, exigirMulher: boolean): Time[] {
+  const qtd = Math.ceil(jogadores.length / porTime);
+  const grupos: Jogador[][] = Array.from({ length: qtd }, () => []);
+  let restantes = [...jogadores];
+
+  if (exigirMulher) {
+    const mulheres = jogadores.filter((j) => j.mulher).slice(0, qtd);
+    mulheres.forEach((m, i) => grupos[i].push(m));
+    const usadas = new Set(mulheres.map((m) => m.id));
+    restantes = jogadores.filter((j) => !usadas.has(j.id));
+  }
+
+  let cursor = 0;
+  for (const grupo of grupos) {
+    while (grupo.length < porTime && cursor < restantes.length) {
+      grupo.push(restantes[cursor++]);
+    }
+  }
+
+  return grupos
+    .filter((g) => g.length > 0)
+    .map((grupo, idx) => ({
+      id: gerarId(),
+      numero: idx + 1,
+      jogadores: grupo,
+      vitorias: 0,
+      vitoriasSeguidas: 0,
+      congelado: false,
+    }));
+}
+
+function aplicarRegraMulher(
+  perdedor: Time, fila: Time[], entram: number, ativo: boolean
+): { perdedor: Time; fila: Time[]; trocas: string[] } {
+  const trocas: string[] = [];
+  if (!ativo) return { perdedor, fila, trocas };
+  let perdedorAtual = perdedor;
+  const filaAtual = [...fila];
+  const limite = Math.min(entram, filaAtual.length);
+
+  for (let i = 0; i < limite; i++) {
+    const entrante = filaAtual[i];
+    if (entrante.congelado || entrante.jogadores.length === 0 || temMulher(entrante)) continue;
+    const idxMulher = perdedorAtual.jogadores.findIndex((j) => j.mulher);
+    if (idxMulher < 0) break;
+    const idxHomem = entrante.jogadores.length - 1;
+    const mulher = perdedorAtual.jogadores[idxMulher];
+    const homem = entrante.jogadores[idxHomem];
+    trocas.push(
+      `⭐ ${mulher.nome} saiu do Time ${perdedor.numero} e foi para o Time ${entrante.numero}; ${homem.nome} fez o caminho inverso (regra de 1 mulher por time)`
+    );
+    perdedorAtual = {
+      ...perdedorAtual,
+      jogadores: perdedorAtual.jogadores.map((j, k) => (k === idxMulher ? homem : j)),
+    };
+    filaAtual[i] = {
+      ...entrante,
+      jogadores: entrante.jogadores.map((j, k) => (k === idxHomem ? mulher : j)),
+    };
+  }
+
+  return { perdedor: perdedorAtual, fila: filaAtual, trocas };
 }
 
 function sincronizarRanking(rankingAtual: RankingJogador[], jogadoresAtivos: Jogador[]): RankingJogador[] {
@@ -113,29 +213,24 @@ function completarTimeIncompleto(
   return { perdedorFinal: perdedorAtual, filaFinal: filaWork };
 }
 
-function sincronizarFirebase(timeEmQuadra1: Time | null, timeEmQuadra2: Time | null, fila: Time[]) {
-  try {
-    set(ref(db, 'pelada'), {
-      timeEmQuadra1,
-      timeEmQuadra2,
-      fila,
-      atualizadoEm: Date.now(),
-    });
-  } catch (e) {}
-}
-
 const dadosSalvos = carregar();
 
 export const useStore = create<StoreState>((set, get) => ({
   jogadores: dadosSalvos.jogadores || [],
   peladaIniciada: dadosSalvos.peladaIniciada || false,
   jogadoresPorTime: dadosSalvos.jogadoresPorTime || 4,
+  regras: dadosSalvos.regras || {
+    congelar: true,
+    senha: !!dadosSalvos.senhaAdmin,
+    mulher: !!dadosSalvos.exigirMulher,
+  },
   fila: dadosSalvos.fila || [],
   timeEmQuadra1: dadosSalvos.timeEmQuadra1 || null,
   timeEmQuadra2: dadosSalvos.timeEmQuadra2 || null,
   rankingJogadores: dadosSalvos.rankingJogadores || [],
   rankingTimes: dadosSalvos.rankingTimes || [],
   historicoSnapshots: dadosSalvos.historicoSnapshots || [],
+  eventos: dadosSalvos.eventos || [],
   senhaAdmin: dadosSalvos.senhaAdmin || null,
 
   validarSenha: (senha) => {
@@ -143,8 +238,8 @@ export const useStore = create<StoreState>((set, get) => ({
     return senhaAdmin === senha;
   },
 
-  adicionarJogador: (nome) => {
-    const novoJogador: Jogador = { id: gerarId(), nome, vitorias: 0 };
+  adicionarJogador: (nome, mulher) => {
+    const novoJogador: Jogador = { id: gerarId(), nome, vitorias: 0, ...(mulher ? { mulher: true } : {}) };
     set((s) => {
       const jogadores = [...s.jogadores, novoJogador];
       const rankingJogadores = sincronizarRanking(s.rankingJogadores, jogadores);
@@ -153,10 +248,12 @@ export const useStore = create<StoreState>((set, get) => ({
         return { jogadores, rankingJogadores };
       }
       let novaFila = [...s.fila];
+      let numeroDestino: number;
       const idxIncompleto = novaFila.findIndex(
         (t) => !t.congelado && t.jogadores.length < s.jogadoresPorTime
       );
       if (idxIncompleto >= 0) {
+        numeroDestino = novaFila[idxIncompleto].numero;
         novaFila[idxIncompleto] = {
           ...novaFila[idxIncompleto],
           jogadores: [...novaFila[idxIncompleto].jogadores, novoJogador],
@@ -167,39 +264,52 @@ export const useStore = create<StoreState>((set, get) => ({
           s.timeEmQuadra1?.numero || 0,
           s.timeEmQuadra2?.numero || 0,
         ) + 1;
+        numeroDestino = proximoNumero;
         novaFila.push({
           id: gerarId(), numero: proximoNumero,
           jogadores: [novoJogador], vitorias: 0,
           vitoriasSeguidas: 0, congelado: false,
         });
       }
-      // ✅ sincroniza firebase ao adicionar jogador durante pelada
-      sincronizarFirebase(s.timeEmQuadra1, s.timeEmQuadra2, novaFila);
-      salvar({ jogadores, rankingJogadores, fila: novaFila });
-      return { jogadores, rankingJogadores, fila: novaFila };
+      const eventos = [
+        ...s.eventos,
+        evento(`➕ ${nome}${mulher ? ' ⭐' : ''} entrou na pelada (Time ${numeroDestino})`),
+      ];
+      salvar({ jogadores, rankingJogadores, fila: novaFila, eventos });
+      return { jogadores, rankingJogadores, fila: novaFila, eventos };
     });
   },
 
-  editarJogador: (id, novoNome) => {
+  editarJogador: (id, novoNome, mulher) => {
     set((s) => {
-      const jogadores = s.jogadores.map((j) => j.id === id ? { ...j, nome: novoNome } : j);
+      const antigo = s.jogadores.find((j) => j.id === id);
+      const partes: string[] = [];
+      if (antigo && antigo.nome !== novoNome) {
+        partes.push(`nome alterado de "${antigo.nome}" para "${novoNome}"`);
+      }
+      if (antigo && mulher !== undefined && !!antigo.mulher !== mulher) {
+        partes.push(mulher ? 'marcada como mulher ⭐' : 'desmarcada como mulher');
+      }
+      const eventos = s.peladaIniciada && partes.length > 0
+        ? [...s.eventos, evento(`✏️ Jogador editado (${antigo?.nome}): ${partes.join('; ')}`)]
+        : s.eventos;
+
+      const atualizar = (j: Jogador): Jogador =>
+        j.id === id ? { ...j, nome: novoNome, mulher: mulher ?? j.mulher } : j;
+      const jogadores = s.jogadores.map(atualizar);
       const rankingJogadores = s.rankingJogadores.map((r) => r.id === id ? { ...r, nome: novoNome } : r);
-      const atualizarNomeNoTime = (t: Time | null): Time | null => {
+      const atualizarNoTime = (t: Time | null): Time | null => {
         if (!t) return null;
-        return { ...t, jogadores: t.jogadores.map(j => j.id === id ? { ...j, nome: novoNome } : j) };
+        return { ...t, jogadores: t.jogadores.map(atualizar) };
       };
-      const t1 = atualizarNomeNoTime(s.timeEmQuadra1);
-      const t2 = atualizarNomeNoTime(s.timeEmQuadra2);
-      const novaFila = s.fila.map(t => atualizarNomeNoTime(t) as Time);
       const newState = {
         jogadores,
         rankingJogadores,
-        timeEmQuadra1: t1,
-        timeEmQuadra2: t2,
-        fila: novaFila,
+        timeEmQuadra1: atualizarNoTime(s.timeEmQuadra1),
+        timeEmQuadra2: atualizarNoTime(s.timeEmQuadra2),
+        fila: s.fila.map(t => atualizarNoTime(t) as Time),
+        eventos,
       };
-      // ✅ sincroniza firebase ao editar nome
-      if (s.peladaIniciada) sincronizarFirebase(t1, t2, novaFila);
       salvar(newState);
       return newState;
     });
@@ -207,6 +317,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
   removerJogador: (id) => {
     set((s) => {
+      const removido = s.jogadores.find((j) => j.id === id);
       const jogadores = s.jogadores.filter((j) => j.id !== id);
       if (!s.peladaIniciada) {
         salvar({ jogadores });
@@ -244,66 +355,58 @@ export const useStore = create<StoreState>((set, get) => ({
       }
 
       const filaFinal = [...filaCongelado, ...novaFila];
-      // ✅ sincroniza firebase ao remover jogador
-      sincronizarFirebase(s.timeEmQuadra1, s.timeEmQuadra2, filaFinal);
+      const eventos = [
+        ...s.eventos,
+        evento(`🗑️ ${removido?.nome ?? 'Jogador'} foi removido da pelada`),
+      ];
       const newState = {
         jogadores,
         timeEmQuadra1: s.timeEmQuadra1,
         timeEmQuadra2: s.timeEmQuadra2,
         fila: filaFinal,
         historicoSnapshots: [],
+        eventos,
       };
       salvar(newState);
       return newState;
     });
   },
 
-  iniciarPelada: (jogadoresPorTime, senha) => {
+  iniciarPelada: (jogadoresPorTime, regras, senha) => {
     const { jogadores } = get();
-    const times: Time[] = [];
-    let contador = 1;
-    for (let i = 0; i < jogadores.length; i += jogadoresPorTime) {
-      const grupo = jogadores.slice(i, i + jogadoresPorTime);
-      if (grupo.length > 0) {
-        times.push({
-          id: gerarId(), numero: contador++,
-          jogadores: grupo, vitorias: 0,
-          vitoriasSeguidas: 0, congelado: false,
-        });
-      }
-    }
+    const times = montarTimes(jogadores, jogadoresPorTime, regras.mulher);
     const rankingJogadores = sincronizarRanking([], jogadores);
+    const eventos = [
+      evento(`🏐 Pelada iniciada com ${jogadores.length} jogadores, ${jogadoresPorTime} por time. Regras: ${descreverRegras(regras)}`),
+      evento(`📋 Times formados: ${times.map(descreverTime).join(' | ')}`),
+    ];
+    if (times[0] && times[1]) {
+      eventos.push(evento(`⚡ Em quadra: ${descreverTime(times[0])} × ${descreverTime(times[1])}`));
+    }
     const newState = {
       peladaIniciada: true,
       jogadoresPorTime,
+      regras,
       timeEmQuadra1: times[0] || null,
       timeEmQuadra2: times[1] || null,
       fila: times.slice(2),
       rankingJogadores,
       rankingTimes: [] as RankingTime[],
       historicoSnapshots: [],
-      senhaAdmin: senha,
+      eventos,
+      senhaAdmin: regras.senha ? senha : null,
     };
-    // ✅ sincroniza firebase ao iniciar pelada
-    sincronizarFirebase(times[0] || null, times[1] || null, times.slice(2));
     salvar(newState);
     set(newState);
   },
 
   remontarTimes: (jogadoresPorTime) => {
-    const { jogadores, rankingJogadores } = get();
-    const times: Time[] = [];
-    let contador = 1;
-    for (let i = 0; i < jogadores.length; i += jogadoresPorTime) {
-      const grupo = jogadores.slice(i, i + jogadoresPorTime);
-      if (grupo.length > 0) {
-        times.push({
-          id: gerarId(), numero: contador++,
-          jogadores: grupo, vitorias: 0,
-          vitoriasSeguidas: 0, congelado: false,
-        });
-      }
-    }
+    const { jogadores, rankingJogadores, regras, eventos: eventosAtuais } = get();
+    const times = montarTimes(jogadores, jogadoresPorTime, regras.mulher);
+    const eventos = [
+      ...eventosAtuais,
+      evento(`🔀 Times remontados com ${jogadoresPorTime} jogadores por time: ${times.map(descreverTime).join(' | ')}`),
+    ];
     const newState = {
       jogadoresPorTime,
       timeEmQuadra1: times[0] || null,
@@ -312,11 +415,31 @@ export const useStore = create<StoreState>((set, get) => ({
       rankingTimes: [] as RankingTime[],
       rankingJogadores,
       historicoSnapshots: [],
+      eventos,
     };
-    // ✅ sincroniza firebase ao remontar times
-    sincronizarFirebase(times[0] || null, times[1] || null, times.slice(2));
     salvar(newState);
     set(newState);
+  },
+
+  atualizarRegras: (regras, novaSenha) => {
+    set((s) => {
+      const fila = regras.congelar
+        ? s.fila
+        : s.fila.map((t) => (t.congelado ? { ...t, congelado: false } : t));
+      const eventos = [
+        ...s.eventos,
+        evento(`⚙️ Regras alteradas: ${descreverRegras(regras)}`),
+      ];
+      const newState = {
+        regras,
+        fila,
+        senhaAdmin: regras.senha ? (novaSenha ?? s.senhaAdmin) : null,
+        historicoSnapshots: [],
+        eventos,
+      };
+      salvar(newState);
+      return newState;
+    });
   },
 
   registrarVitoria: (timeVencedorId) => {
@@ -351,6 +474,12 @@ export const useStore = create<StoreState>((set, get) => ({
         congelado: false,
       };
 
+      const eventosNovos: Evento[] = [
+        evento(
+          `🏆 ${descreverTime(vencedor)} venceu o ${descreverTime(perdedor)} — ${vencedorAtualizado.vitorias}ª vitória do time${novasVitoriasSeguidas > 1 ? ` (${novasVitoriasSeguidas} seguidas)` : ''}`
+        ),
+      ];
+
       const rankingTimes = atualizarRankingTimes(s.rankingTimes, vencedorAtualizado);
       const filaOriginal = [...s.fila];
       const timeCongeladoEsperando = filaOriginal[0]?.congelado ? filaOriginal[0] : null;
@@ -359,7 +488,7 @@ export const useStore = create<StoreState>((set, get) => ({
       const timesCompletos = [t1, t2, ...filaOriginal].filter(
         t => t.jogadores.length >= s.jogadoresPorTime
       ).length;
-      const deveCongelar = temJogadoresSuficientes && timesCompletos >= 4 && novasVitoriasSeguidas >= 2;
+      const deveCongelar = s.regras.congelar && temJogadoresSuficientes && timesCompletos >= 4 && novasVitoriasSeguidas >= 2;
 
       let proximoT1: Time | null = null;
       let proximoT2: Time | null = null;
@@ -367,18 +496,24 @@ export const useStore = create<StoreState>((set, get) => ({
 
       if (deveCongelar) {
         const timeCongelado = { ...vencedorAtualizado, congelado: true };
-        const filaRestante = filaSemCongelado.slice(2);
-        const { perdedorFinal, filaFinal } = completarTimeIncompleto(perdedor, filaRestante, s.jogadoresPorTime);
-        proximoT1 = filaSemCongelado[0] ? paraQuadra(filaSemCongelado[0]) : null;
-        proximoT2 = filaSemCongelado[1] ? paraQuadra(filaSemCongelado[1]) : null;
+        eventosNovos.push(evento(`❄️ Time ${vencedorAtualizado.numero} congelado após 2 vitórias seguidas e aguarda na fila`));
+        const regra = aplicarRegraMulher(perdedor, filaSemCongelado, 2, s.regras.mulher);
+        regra.trocas.forEach((t) => eventosNovos.push(evento(t)));
+        const filaRestante = regra.fila.slice(2);
+        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, filaRestante, s.jogadoresPorTime);
+        proximoT1 = regra.fila[0] ? paraQuadra(regra.fila[0]) : null;
+        proximoT2 = regra.fila[1] ? paraQuadra(regra.fila[1]) : null;
         filaAtualizada = [timeCongelado, ...filaFinal, ...(perdedorFinal.jogadores.length > 0 ? [perdedorFinal] : [])];
       } else if (timeCongeladoEsperando) {
+        eventosNovos.push(evento(`❄️ Time ${timeCongeladoEsperando.numero} voltou do congelamento para a quadra`));
         const { perdedorFinal, filaFinal } = completarTimeIncompleto(perdedor, filaSemCongelado, s.jogadoresPorTime);
         filaAtualizada = [...filaFinal, ...(perdedorFinal.jogadores.length > 0 ? [perdedorFinal] : [])];
         proximoT1 = paraQuadra(timeCongeladoEsperando);
         proximoT2 = vencedorAtualizado;
       } else {
-        const { perdedorFinal, filaFinal } = completarTimeIncompleto(perdedor, filaSemCongelado, s.jogadoresPorTime);
+        const regra = aplicarRegraMulher(perdedor, filaSemCongelado, 1, s.regras.mulher);
+        regra.trocas.forEach((t) => eventosNovos.push(evento(t)));
+        const { perdedorFinal, filaFinal } = completarTimeIncompleto(regra.perdedor, regra.fila, s.jogadoresPorTime);
         let filaComTodos = [...filaFinal];
         if (perdedorFinal.jogadores.length > 0) filaComTodos.push(perdedorFinal);
         const idxCompleto = filaComTodos.findIndex(t => !t.congelado && t.jogadores.length >= s.jogadoresPorTime);
@@ -390,6 +525,10 @@ export const useStore = create<StoreState>((set, get) => ({
         filaAtualizada = filaComTodos;
       }
 
+      if (proximoT1 && proximoT2) {
+        eventosNovos.push(evento(`⚡ Em quadra: ${descreverTime(proximoT1)} × ${descreverTime(proximoT2)}`));
+      }
+
       const newState = {
         timeEmQuadra1: proximoT1,
         timeEmQuadra2: proximoT2,
@@ -397,8 +536,8 @@ export const useStore = create<StoreState>((set, get) => ({
         rankingJogadores,
         rankingTimes,
         historicoSnapshots,
+        eventos: [...s.eventos, ...eventosNovos],
       };
-      sincronizarFirebase(proximoT1, proximoT2, filaAtualizada);
       salvar(newState);
       return newState;
     });
@@ -408,13 +547,11 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => {
       if (s.historicoSnapshots.length === 0) return s;
       const [ultimo, ...restante] = s.historicoSnapshots;
-      const newState = { ...ultimo, historicoSnapshots: restante };
-      // ✅ sincroniza firebase ao desfazer
-      sincronizarFirebase(
-        ultimo.timeEmQuadra1 || null,
-        ultimo.timeEmQuadra2 || null,
-        ultimo.fila || []
-      );
+      const newState = {
+        ...ultimo,
+        historicoSnapshots: restante,
+        eventos: [...s.eventos, evento('↩️ Última vitória desfeita')],
+      };
       salvar(newState);
       return newState;
     });
@@ -424,16 +561,55 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => {
       const jogadorEntra = s.jogadores.find((j) => j.id === jogadorEntraId);
       if (!jogadorEntra) return s;
+      const jogadorSai = s.jogadores.find((j) => j.id === jogadorSaiId);
+      const timeAlvo = [s.timeEmQuadra1, s.timeEmQuadra2, ...s.fila].find((t) => t?.id === timeId);
+      const eventos = jogadorSai && timeAlvo
+        ? [...s.eventos, evento(`🔄 Substituição no Time ${timeAlvo.numero}: ${jogadorSai.nome} saiu e ${jogadorEntra.nome} entrou`)]
+        : s.eventos;
       const atualizarTime = (t: Time | null): Time | null => {
         if (!t || t.id !== timeId) return t;
         return { ...t, id: gerarId(), vitorias: 0, vitoriasSeguidas: 0, congelado: t.congelado, jogadores: t.jogadores.map((j) => j.id === jogadorSaiId ? jogadorEntra : j) };
       };
-      const t1 = atualizarTime(s.timeEmQuadra1);
-      const t2 = atualizarTime(s.timeEmQuadra2);
-      const novaFila = s.fila.map((t) => atualizarTime(t) as Time);
-      const newState = { timeEmQuadra1: t1, timeEmQuadra2: t2, fila: novaFila };
-      // ✅ sincroniza firebase ao substituir
-      sincronizarFirebase(t1, t2, novaFila);
+      const newState = {
+        timeEmQuadra1: atualizarTime(s.timeEmQuadra1),
+        timeEmQuadra2: atualizarTime(s.timeEmQuadra2),
+        fila: s.fila.map((t) => atualizarTime(t) as Time),
+        eventos,
+      };
+      salvar(newState);
+      return newState;
+    });
+  },
+
+  trocarJogadores: (timeAId, jogadorAId, timeBId, jogadorBId) => {
+    set((s) => {
+      if (timeAId === timeBId) return s;
+      const jogadorA = s.jogadores.find((j) => j.id === jogadorAId);
+      const jogadorB = s.jogadores.find((j) => j.id === jogadorBId);
+      if (!jogadorA || !jogadorB) return s;
+      const todosTimes = [s.timeEmQuadra1, s.timeEmQuadra2, ...s.fila];
+      const timeA = todosTimes.find((t) => t?.id === timeAId);
+      const timeB = todosTimes.find((t) => t?.id === timeBId);
+      if (!timeA || !timeB) return s;
+      const atualizarTime = (t: Time | null): Time | null => {
+        if (!t) return t;
+        if (t.id === timeAId) {
+          return { ...t, id: gerarId(), vitorias: 0, vitoriasSeguidas: 0, jogadores: t.jogadores.map((j) => j.id === jogadorAId ? jogadorB : j) };
+        }
+        if (t.id === timeBId) {
+          return { ...t, id: gerarId(), vitorias: 0, vitoriasSeguidas: 0, jogadores: t.jogadores.map((j) => j.id === jogadorBId ? jogadorA : j) };
+        }
+        return t;
+      };
+      const newState = {
+        timeEmQuadra1: atualizarTime(s.timeEmQuadra1),
+        timeEmQuadra2: atualizarTime(s.timeEmQuadra2),
+        fila: s.fila.map((t) => atualizarTime(t) as Time),
+        eventos: [
+          ...s.eventos,
+          evento(`🔄 Troca entre times: ${jogadorA.nome} (Time ${timeA.numero}) ↔ ${jogadorB.nome} (Time ${timeB.numero})`),
+        ],
+      };
       salvar(newState);
       return newState;
     });
@@ -448,12 +624,12 @@ export const useStore = create<StoreState>((set, get) => ({
         return { ...t, id: gerarId(), vitorias: 0, vitoriasSeguidas: 0, congelado: false, jogadores: t.jogadores.filter((j) => j.id !== jogadorId) };
       };
       const timeAvulso: Time = { id: gerarId(), numero: s.fila.length + 3, jogadores: [jogador], vitorias: 0, vitoriasSeguidas: 0, congelado: false };
-      const t1 = removerDoTime(s.timeEmQuadra1);
-      const t2 = removerDoTime(s.timeEmQuadra2);
-      const novaFila = [...s.fila.map((t) => removerDoTime(t) as Time), timeAvulso];
-      const newState = { timeEmQuadra1: t1, timeEmQuadra2: t2, fila: novaFila };
-      // ✅ sincroniza firebase ao mover para fila
-      sincronizarFirebase(t1, t2, novaFila);
+      const newState = {
+        timeEmQuadra1: removerDoTime(s.timeEmQuadra1),
+        timeEmQuadra2: removerDoTime(s.timeEmQuadra2),
+        fila: [...s.fila.map((t) => removerDoTime(t) as Time), timeAvulso],
+        eventos: [...s.eventos, evento(`📋 ${jogador.nome} foi para o fim da fila`)],
+      };
       salvar(newState);
       return newState;
     });
@@ -468,6 +644,7 @@ export const useStore = create<StoreState>((set, get) => ({
       const substituto = terceiroTime.jogadores[0];
       const jogadorSai = s.jogadores.find(j => j.id === jogadorId);
       if (!jogadorSai) return s;
+      const timeAlvo = [s.timeEmQuadra1, s.timeEmQuadra2].find((t) => t?.id === timeId);
       const atualizarTime = (t: Time | null): Time | null => {
         if (!t || t.id !== timeId) return t;
         return { ...t, id: gerarId(), vitorias: 0, vitoriasSeguidas: 0, congelado: false, jogadores: t.jogadores.map((j) => j.id === jogadorId ? substituto : j) };
@@ -486,11 +663,13 @@ export const useStore = create<StoreState>((set, get) => ({
         novaFila.push({ id: gerarId(), numero: proximoNumero, jogadores: sobras, vitorias: 0, vitoriasSeguidas: 0, congelado: false });
       }
       const filaFinal = [...filaCongelado, ...novaFila];
-      const t1 = atualizarTime(s.timeEmQuadra1);
-      const t2 = atualizarTime(s.timeEmQuadra2);
-      const newState = { timeEmQuadra1: t1, timeEmQuadra2: t2, fila: filaFinal };
-      // ✅ sincroniza firebase ao mover com substituto
-      sincronizarFirebase(t1, t2, filaFinal);
+      const destino = timeAlvo ? `no Time ${timeAlvo.numero}` : 'no time';
+      const newState = {
+        timeEmQuadra1: atualizarTime(s.timeEmQuadra1),
+        timeEmQuadra2: atualizarTime(s.timeEmQuadra2),
+        fila: filaFinal,
+        eventos: [...s.eventos, evento(`📋 ${jogadorSai.nome} foi para o fim da fila e ${substituto.nome} entrou ${destino}`)],
+      };
       salvar(newState);
       return newState;
     });
@@ -500,6 +679,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const newState = {
       peladaIniciada: false,
       jogadoresPorTime: 4,
+      regras: REGRAS_PADRAO,
       fila: [] as Time[],
       timeEmQuadra1: null,
       timeEmQuadra2: null,
@@ -507,9 +687,9 @@ export const useStore = create<StoreState>((set, get) => ({
       rankingJogadores: [] as RankingJogador[],
       rankingTimes: [] as RankingTime[],
       historicoSnapshots: [],
+      eventos: [] as Evento[],
       senhaAdmin: null,
     };
-    sincronizarFirebase(null, null, []);
     salvar(newState);
     set(newState);
   },

@@ -15,8 +15,8 @@ export default function ListaScreen({ navegar }: Props) {
   const {
     jogadores, editarJogador, removerJogador,
     peladaIniciada, fila, timeEmQuadra1, timeEmQuadra2,
-    substituirJogador, moverJogadorParaFila,
-    moverJogadorParaFilaComSubstituto, validarSenha,
+    substituirJogador, trocarJogadores, moverJogadorParaFilaComSubstituto,
+    validarSenha, regras,
   } = useStore();
 
   const [modalEditVisible, setModalEditVisible] = useState(false);
@@ -25,6 +25,7 @@ export default function ListaScreen({ navegar }: Props) {
   const [jogadorSelecionado, setJogadorSelecionado] = useState<Jogador | null>(null);
   const [timeDoJogador, setTimeDoJogador] = useState<Time | null>(null);
   const [novoNome, setNovoNome] = useState('');
+  const [novoMulher, setNovoMulher] = useState(false);
   const [senhaDigitada, setSenhaDigitada] = useState('');
   const [erroSenha, setErroSenha] = useState(false);
   const [acaoAposVerificar, setAcaoAposVerificar] = useState<() => void>(() => () => {});
@@ -38,13 +39,15 @@ export default function ListaScreen({ navegar }: Props) {
     return null;
   };
 
+  const usaMulher = !peladaIniciada || regras.mulher;
+  const semMulher = (time: Time) => regras.mulher && !time.jogadores.some(j => j.mulher);
+
   const filaSemCongelado = fila.filter(t => !t.congelado);
   const terceiroTime = filaSemCongelado[0];
   const temTerceiroTime = terceiroTime && terceiroTime.jogadores.length > 0;
 
-  // ✅ Pede senha se pelada iniciada, executa ação depois
   const pedirSenha = (acao: () => void) => {
-    if (!peladaIniciada) { acao(); return; }
+    if (!peladaIniciada || !regras.senha) { acao(); return; }
     setAcaoAposVerificar(() => acao);
     setSenhaDigitada('');
     setErroSenha(false);
@@ -67,6 +70,7 @@ export default function ListaScreen({ navegar }: Props) {
       if (confirmar(`Deseja editar "${jogador.nome}"?`)) {
         setJogadorSelecionado(jogador);
         setNovoNome(jogador.nome);
+        setNovoMulher(!!jogador.mulher);
         setModalEditVisible(true);
       }
     });
@@ -74,8 +78,8 @@ export default function ListaScreen({ navegar }: Props) {
 
   const handleSalvarEdicao = () => {
     if (!novoNome.trim()) { if (Platform.OS === 'web') window.alert('Digite um nome válido.'); return; }
-    if (confirmar(`Salvar nome como "${novoNome.trim()}"?`)) {
-      editarJogador(jogadorSelecionado!.id, novoNome.trim());
+    if (confirmar(`Salvar alterações de "${novoNome.trim()}"?`)) {
+      editarJogador(jogadorSelecionado!.id, novoNome.trim(), usaMulher ? novoMulher : undefined);
       setModalEditVisible(false);
     }
   };
@@ -99,8 +103,13 @@ export default function ListaScreen({ navegar }: Props) {
     if (confirmar(`Trocar "${jogadorSelecionado.nome}" por "${jogadorEntra.nome}"?`)) {
       const timeSai = timeDoJogador;
       const timeEntra = encontrarTimeDoJogador(jogadorEntra.id);
-      if (timeSai && timeEntra) { substituirJogador(timeSai.id, jogadorSelecionado.id, jogadorEntra.id); substituirJogador(timeEntra.id, jogadorEntra.id, jogadorSelecionado.id); }
-      else if (timeSai) { substituirJogador(timeSai.id, jogadorSelecionado.id, jogadorEntra.id); }
+      if (timeSai && timeEntra) {
+        if (timeSai.id !== timeEntra.id) {
+          trocarJogadores(timeSai.id, jogadorSelecionado.id, timeEntra.id, jogadorEntra.id);
+        }
+      } else if (timeSai) {
+        substituirJogador(timeSai.id, jogadorSelecionado.id, jogadorEntra.id);
+      }
       setModalSubstVisible(false);
     }
   };
@@ -134,7 +143,7 @@ export default function ListaScreen({ navegar }: Props) {
     return (
       <View key={j.id} style={styles.jogadorRow}>
         <View style={styles.jogadorInfo}>
-          <Text style={styles.jogadorNome}>{j.nome}</Text>
+          <Text style={styles.jogadorNome}>{usaMulher && j.mulher ? '⭐ ' : ''}{j.nome}</Text>
           {badge && (<Text style={[styles.jogadorBadge, { color: badge.cor, borderColor: badge.cor }]}>{badge.texto}</Text>)}
         </View>
         <View style={styles.jogadorBtns}>
@@ -179,6 +188,7 @@ export default function ListaScreen({ navegar }: Props) {
               <View key={time.id} style={[styles.timeCard, time.congelado && styles.timeCardCongelado]}>
                 <View style={styles.timeHeader}>
                   <Text style={[styles.timeLabel, time.congelado && styles.timeLabelCongelado]}>{label}</Text>
+                  {semMulher(time) && <Text style={styles.semMulher}>sem mulher</Text>}
                   <View style={[styles.vitoriasBox, time.congelado && styles.vitoriasBoxCongelado]}>
                     <Text style={styles.vitoriasNum}>{time.vitoriasSeguidas}</Text>
                     <Text style={styles.vitoriasLabel}>VIT</Text>
@@ -207,7 +217,6 @@ export default function ListaScreen({ navegar }: Props) {
         <Text style={styles.btnVoltarText}>← Voltar</Text>
       </TouchableOpacity>
 
-      {/* ✅ Modal senha */}
       <Modal visible={modalSenhaVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
@@ -242,16 +251,23 @@ export default function ListaScreen({ navegar }: Props) {
         </View>
       </Modal>
 
-      {/* Modal editar */}
       <Modal visible={modalEditVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>Editar Jogador</Text>
             {Platform.OS === 'web' ? (
-              <input style={{ width: '100%', padding: 10, fontSize: 15, borderRadius: 8, border: '1px solid #1a3a6e', backgroundColor: '#050d1a', color: '#fff', marginBottom: 16, boxSizing: 'border-box' }}
+              <input style={{ width: '100%', padding: 10, fontSize: 15, borderRadius: 8, border: '1px solid #1a3a6e', backgroundColor: '#050d1a', color: '#fff', marginBottom: 12, boxSizing: 'border-box' }}
                 value={novoNome} onChange={(e) => setNovoNome(e.target.value)} placeholder="Novo nome..." />
             ) : (
-              <Text style={{ color: '#fff', marginBottom: 16 }}>{novoNome}</Text>
+              <Text style={{ color: '#fff', marginBottom: 12 }}>{novoNome}</Text>
+            )}
+            {usaMulher && (
+              <TouchableOpacity
+                style={[styles.toggleLinha, novoMulher && styles.toggleLinhaAtivo]}
+                onPress={() => setNovoMulher(!novoMulher)}
+              >
+                <Text style={styles.toggleTexto}>{novoMulher ? '⭐ ' : '☆ '}Mulher</Text>
+              </TouchableOpacity>
             )}
             <View style={styles.modalBtns}>
               <TouchableOpacity style={styles.modalBtnSalvar} onPress={handleSalvarEdicao}>
@@ -265,7 +281,6 @@ export default function ListaScreen({ navegar }: Props) {
         </View>
       </Modal>
 
-      {/* Modal substituição */}
       <Modal visible={modalSubstVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
@@ -276,7 +291,7 @@ export default function ListaScreen({ navegar }: Props) {
                 const time = encontrarTimeDoJogador(j.id);
                 return (
                   <TouchableOpacity key={j.id} style={styles.modalJogadorItem} onPress={() => handleSubstituir(j)}>
-                    <Text style={styles.modalJogadorNome}>{j.nome}</Text>
+                    <Text style={styles.modalJogadorNome}>{usaMulher && j.mulher ? '⭐ ' : ''}{j.nome}</Text>
                     {time && (<Text style={styles.modalJogadorTime}>Time {time.numero}</Text>)}
                   </TouchableOpacity>
                 );
@@ -312,9 +327,10 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 80 },
   timeCard: { backgroundColor: '#0c1a35', borderRadius: 12, marginBottom: 4, overflow: 'hidden', borderWidth: 1, borderColor: '#1a3a6e' },
   timeCardCongelado: { borderWidth: 2, borderColor: '#0066ff', backgroundColor: '#071530' },
-  timeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12, backgroundColor: '#071020' },
+  timeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12, backgroundColor: '#071020', gap: 8 },
   timeLabel: { fontWeight: 'bold', fontSize: 14, color: '#f5c000', flex: 1 },
   timeLabelCongelado: { color: '#0066ff' },
+  semMulher: { color: '#ef4444', fontSize: 10, fontWeight: 'bold', borderWidth: 1, borderColor: '#ef4444', borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2 },
   vitoriasBox: { backgroundColor: '#f5c000', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2, alignItems: 'center' },
   vitoriasBoxCongelado: { backgroundColor: '#0066ff' },
   vitoriasNum: { color: '#050d1a', fontWeight: 'bold', fontSize: 14 },
@@ -339,10 +355,12 @@ const styles = StyleSheet.create({
   modalBox: { backgroundColor: '#0c1a35', borderRadius: 16, padding: 24, width: '85%', borderWidth: 1, borderColor: '#f5c000' },
   modalTitle: { color: '#f5c000', fontWeight: 'bold', fontSize: 16, marginBottom: 4 },
   modalSubtitle: { color: '#3a5070', fontSize: 13, marginBottom: 12 },
-  // ✅ estilos senha
   senhaInput: { borderWidth: 1, borderColor: '#1a3a6e', borderRadius: 8, padding: 12, marginBottom: 8, backgroundColor: '#050d1a' },
   senhaInputErro: { borderColor: '#ef4444' },
   erroSenha: { color: '#ef4444', fontSize: 13, marginBottom: 12, textAlign: 'center' },
+  toggleLinha: { borderWidth: 1, borderColor: '#1a3a6e', borderRadius: 8, padding: 12, marginBottom: 12, backgroundColor: '#050d1a' },
+  toggleLinhaAtivo: { borderColor: '#f5c000', backgroundColor: 'rgba(245,192,0,0.1)' },
+  toggleTexto: { color: '#fff', fontSize: 14 },
   modalBtns: { flexDirection: 'row', gap: 12 },
   modalBtnSalvar: { flex: 1, backgroundColor: '#0066ff', borderRadius: 8, paddingVertical: 12, alignItems: 'center' },
   modalBtnSalvarText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },

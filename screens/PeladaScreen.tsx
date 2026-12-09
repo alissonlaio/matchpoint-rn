@@ -3,7 +3,6 @@ import {
   View, Text, TouchableOpacity,
   StyleSheet, ScrollView, Alert, Platform, Modal,
 } from 'react-native';
-import QRCode from 'react-qr-code';
 import { useStore } from '../store/useStore';
 import { Screen } from '../App';
 import { Time } from '../types';
@@ -12,19 +11,25 @@ interface Props {
   navegar: (s: Screen) => void;
 }
 
-const URL_PUBLICA = 'https://alissonlaio.github.io/matchpoint-rn/?view=1';
-
 export default function PeladaScreen({ navegar }: Props) {
   const {
     timeEmQuadra1, timeEmQuadra2, fila,
     registrarVitoria, encerrarPelada,
     desfazerUltimaVitoria, historicoSnapshots,
-    rankingJogadores, rankingTimes,
+    rankingJogadores, rankingTimes, regras,
   } = useStore();
 
   const [modalResumoVisible, setModalResumoVisible] = useState(false);
-  const [modalQRVisible, setModalQRVisible] = useState(false);
   const totalDesfazer = historicoSnapshots.length;
+
+  const semMulher = (time: Time) => regras.mulher && !time.jogadores.some(j => j.mulher);
+  const estrela = (mulher?: boolean) => (regras.mulher && mulher ? '⭐ ' : '');
+
+  const regrasAtivas = [
+    regras.congelar && 'congelar',
+    regras.senha && 'senha',
+    regras.mulher && '1 mulher por time',
+  ].filter(Boolean).join(' · ');
 
   const handleVitoria = (time: Time) => {
     if (Platform.OS === 'web') {
@@ -68,6 +73,7 @@ export default function PeladaScreen({ navegar }: Props) {
     <View style={[styles.timeCard, time.congelado && styles.timeCongelado]}>
       <View style={styles.timeCardHeader}>
         <Text style={styles.timeCardNome}>{time.congelado ? '❄️ ' : ''}{getTimeNome(time)}</Text>
+        {semMulher(time) && <Text style={styles.semMulher}>sem mulher</Text>}
         <View style={styles.vitoriasBox}>
           <Text style={styles.vitoriasNum}>{time.vitoriasSeguidas}</Text>
           <Text style={styles.vitoriasLabel}>VITÓRIAS</Text>
@@ -76,7 +82,7 @@ export default function PeladaScreen({ navegar }: Props) {
       <View style={styles.jogadoresGrid}>
         {time.jogadores.map((j) => (
           <View key={j.id} style={styles.jogadorChip}>
-            <Text style={styles.jogadorChipText}>{j.nome}</Text>
+            <Text style={styles.jogadorChipText}>{estrela(j.mulher)}{j.nome}</Text>
           </View>
         ))}
       </View>
@@ -93,18 +99,14 @@ export default function PeladaScreen({ navegar }: Props) {
           <Text style={styles.btnHomeText}>➕</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>MatchPoint V.P</Text>
-        <View style={styles.headerRight}>
-          {/* ✅ Botão QR Code */}
-          <TouchableOpacity style={styles.btnQR} onPress={() => setModalQRVisible(true)}>
-            <Text style={styles.btnQRText}>📱</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.rankingBtn} onPress={() => navegar('ranking')}>
-            <Text style={styles.rankingBtnText}>📊</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity style={styles.rankingBtn} onPress={() => navegar('ranking')}>
+          <Text style={styles.rankingBtnText}>📊</Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
+        <Text style={styles.regrasLinha}>Regras: {regrasAtivas || 'sem regras extras'}</Text>
+
         <Text style={styles.sectionTitle}>⚡ Em Quadra</Text>
         {timeEmQuadra1 && renderTime(timeEmQuadra1, 'Time A')}
         <View style={styles.vsContainer}>
@@ -138,12 +140,13 @@ export default function PeladaScreen({ navegar }: Props) {
                     {time.congelado && (
                       <Text style={styles.filaCongeladoSubtitle}>Time {time.numero} — {time.vitorias} vitórias</Text>
                     )}
+                    {semMulher(time) && <Text style={styles.semMulher}>sem mulher</Text>}
                   </View>
                 </View>
                 <View style={styles.filaJogadores}>
                   {time.jogadores.map((j) => (
                     <Text key={j.id} style={[styles.filaJogadorNome, time.congelado && styles.filaJogadorNomeCongelado]}>
-                      {j.nome}
+                      {estrela(j.mulher)}{j.nome}
                     </Text>
                   ))}
                 </View>
@@ -157,39 +160,6 @@ export default function PeladaScreen({ navegar }: Props) {
         </TouchableOpacity>
       </ScrollView>
 
-      {/* ✅ Modal QR Code */}
-      <Modal visible={modalQRVisible} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalBox}>
-            <Text style={styles.modalTitulo}>📱 Acompanhe ao Vivo!</Text>
-            <Text style={styles.modalSubtitulo}>
-              Escaneie o QR Code ou compartilhe o link com os jogadores
-            </Text>
-            <View style={styles.qrContainer}>
-              <QRCode
-                value={URL_PUBLICA}
-                size={200}
-                fgColor="#050d1a"
-                bgColor="#fff"
-              />
-            </View>
-            <View style={styles.urlBox}>
-              <Text style={styles.urlText}>{URL_PUBLICA}</Text>
-            </View>
-            <Text style={styles.qrDica}>
-              📲 Os jogadores abrem no celular e veem em tempo real quem está em quadra!
-            </Text>
-            <TouchableOpacity
-              style={styles.modalBtnFechar}
-              onPress={() => setModalQRVisible(false)}
-            >
-              <Text style={styles.modalBtnFecharText}>Fechar</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Modal resumo */}
       <Modal visible={modalResumoVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
@@ -240,19 +210,18 @@ const styles = StyleSheet.create({
     borderBottomWidth: 2, borderBottomColor: '#f5c000',
   },
   headerTitle: { color: '#f5c000', fontSize: 18, fontWeight: 'bold', letterSpacing: 1 },
-  headerRight: { flexDirection: 'row', gap: 8 },
   btnHome: { backgroundColor: '#00c853', width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   btnHomeText: { fontSize: 20 },
-  btnQR: { backgroundColor: '#0066ff', width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
-  btnQRText: { fontSize: 20 },
   rankingBtn: { backgroundColor: '#f5c000', width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   rankingBtnText: { fontSize: 20 },
   content: { padding: 16, paddingBottom: 40 },
+  regrasLinha: { color: '#3a5070', fontSize: 12, textAlign: 'center' },
   sectionTitle: { color: '#f5c000', fontWeight: 'bold', fontSize: 16, marginTop: 16, marginBottom: 10, letterSpacing: 1 },
   timeCard: { backgroundColor: '#0c1a35', borderRadius: 12, borderWidth: 1, borderColor: '#1a3a6e', padding: 14, marginBottom: 8 },
   timeCongelado: { borderColor: '#0066ff', borderWidth: 2 },
-  timeCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  timeCardNome: { color: '#f5c000', fontWeight: 'bold', fontSize: 17 },
+  timeCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 },
+  timeCardNome: { color: '#f5c000', fontWeight: 'bold', fontSize: 17, flex: 1 },
+  semMulher: { color: '#ef4444', fontSize: 10, fontWeight: 'bold', borderWidth: 1, borderColor: '#ef4444', borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2, alignSelf: 'flex-start', marginTop: 2 },
   vitoriasBox: { backgroundColor: '#f5c000', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 4, alignItems: 'center' },
   vitoriasNum: { color: '#050d1a', fontWeight: 'bold', fontSize: 18 },
   vitoriasLabel: { color: '#050d1a', fontSize: 9, fontWeight: 'bold' },
@@ -282,14 +251,6 @@ const styles = StyleSheet.create({
   modalBox: { backgroundColor: '#0c1a35', borderRadius: 16, padding: 24, width: '90%', borderWidth: 1, borderColor: '#f5c000' },
   modalTitulo: { color: '#f5c000', fontWeight: 'bold', fontSize: 18, textAlign: 'center', marginBottom: 4 },
   modalSubtitulo: { color: '#94a3b8', fontSize: 13, textAlign: 'center', marginBottom: 16 },
-  // ✅ QR Code styles
-  qrContainer: { alignItems: 'center', backgroundColor: '#fff', padding: 16, borderRadius: 12, marginBottom: 16 },
-  urlBox: { backgroundColor: '#071020', borderRadius: 8, padding: 10, marginBottom: 12 },
-  urlText: { color: '#0066ff', fontSize: 11, textAlign: 'center' },
-  qrDica: { color: '#94a3b8', fontSize: 12, textAlign: 'center', marginBottom: 16, fontStyle: 'italic' },
-  modalBtnFechar: { backgroundColor: '#1a3a6e', borderRadius: 8, paddingVertical: 12, alignItems: 'center' },
-  modalBtnFecharText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
-  // resumo styles
   resumoCampeao: { backgroundColor: '#1a3a6e', borderRadius: 10, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#f5c000' },
   resumoCampeaoTitulo: { color: '#f5c000', fontWeight: 'bold', fontSize: 13, marginBottom: 4 },
   resumoCampeaoNome: { color: '#fff', fontWeight: 'bold', fontSize: 15, marginBottom: 8 },

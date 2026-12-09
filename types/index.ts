@@ -2,6 +2,7 @@ export interface Jogador {
   id: string;
   nome: string;
   vitorias: number;
+  mulher?: boolean;
 }
 
 export interface Time {
