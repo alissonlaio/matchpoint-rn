@@ -10,9 +10,9 @@ interface Props {
   navegar: (s: Screen) => void;
 }
 
-interface Registro {
-  hora: number;
-  texto: string;
+interface Partida {
+  vencedor: string;
+  perdedor: string;
 }
 
 export default function RankingScreen({ navegar }: Props) {
@@ -64,25 +64,27 @@ export default function RankingScreen({ navegar }: Props) {
     return grupos;
   })();
 
-  const formatarHora = (t: number) =>
-    new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-
   const ehOcorrencia = (texto: string) =>
     texto.startsWith('✏️') ||
     texto.startsWith('🔄') ||
     texto.startsWith('🗑️') ||
-    texto.startsWith('❄️ Time') && texto.includes('congelado') ||
-    texto.startsWith('📋') && !texto.startsWith('📋 Times formados');
+    (texto.startsWith('❄️ Time') && texto.includes('congelado')) ||
+    (texto.startsWith('📋') && !texto.startsWith('📋 Times formados'));
 
   const gerarRelatorio = () => {
-    const partidas: Registro[] = [];
-    const ocorrencias: Registro[] = [];
+    const partidas: Partida[] = [];
+    const ocorrencias: string[] = [];
     let ocorrenciasDaUltimaPartida = 0;
 
     for (const e of eventos) {
       if (e.texto.startsWith('🏆')) {
-        const m = e.texto.match(/^🏆 (Time \d+ \([^)]*\)) venceu o (Time \d+ \([^)]*\))/);
-        partidas.push({ hora: e.hora, texto: m ? `${m[1]} venceu ${m[2]}` : e.texto });
+        const m = e.texto.match(/^🏆 Time (\d+) \(([^)]*)\) venceu o Time (\d+) \(([^)]*)\)/);
+        if (m) {
+          partidas.push({
+            vencedor: `Time ${m[1]}: ${m[2]}`,
+            perdedor: `Time ${m[3]}: ${m[4]}`,
+          });
+        }
         ocorrenciasDaUltimaPartida = 0;
       } else if (e.texto.startsWith('↩️')) {
         partidas.pop();
@@ -91,23 +93,33 @@ export default function RankingScreen({ navegar }: Props) {
         }
         ocorrenciasDaUltimaPartida = 0;
       } else if (ehOcorrencia(e.texto)) {
-        ocorrencias.push({ hora: e.hora, texto: e.texto });
+        ocorrencias.push(e.texto);
         if (e.texto.startsWith('❄️')) ocorrenciasDaUltimaPartida += 1;
       }
     }
 
     const linhas: string[] = [];
-    linhas.push(`📋 PARTIDAS (${partidas.length})`);
+    linhas.push('📋 *PARTIDAS*');
     if (partidas.length === 0) {
+      linhas.push('');
       linhas.push('Nenhuma partida registrada.');
     } else {
-      partidas.forEach((p, i) => linhas.push(`${i + 1}. ${formatarHora(p.hora)} · ${p.texto}`));
+      partidas.forEach((p, i) => {
+        linhas.push('');
+        linhas.push(`*${i + 1}ª partida*`);
+        linhas.push(`🏆 ${p.vencedor}`);
+        linhas.push(`❌ ${p.perdedor}`);
+      });
     }
 
     if (ocorrencias.length > 0) {
       linhas.push('');
-      linhas.push(`⚠️ OCORRÊNCIAS (${ocorrencias.length})`);
-      ocorrencias.forEach((o) => linhas.push(`${formatarHora(o.hora)} · ${o.texto}`));
+      linhas.push('────────────');
+      linhas.push('⚠️ *OCORRÊNCIAS*');
+      ocorrencias.forEach((o) => {
+        linhas.push('');
+        linhas.push(o);
+      });
     }
 
     return linhas.join('\n');
