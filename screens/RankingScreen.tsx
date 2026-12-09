@@ -10,10 +10,13 @@ interface Props {
   navegar: (s: Screen) => void;
 }
 
+interface Registro {
+  hora: number;
+  texto: string;
+}
+
 export default function RankingScreen({ navegar }: Props) {
-  const {
-    rankingJogadores, rankingTimes, eventos, regras, jogadoresPorTime,
-  } = useStore();
+  const { rankingJogadores, rankingTimes, eventos } = useStore();
 
   const [modalRelatorioVisible, setModalRelatorioVisible] = useState(false);
   const [relatorio, setRelatorio] = useState('');
@@ -64,54 +67,49 @@ export default function RankingScreen({ navegar }: Props) {
   const formatarHora = (t: number) =>
     new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-  const gerarRelatorio = () => {
-    const linhas: string[] = [];
-    const regrasAtivas = [
-      regras.congelar && 'congelar com 2 vitórias',
-      regras.senha && 'senha de admin',
-      regras.mulher && 'pelo menos 1 mulher por time',
-    ].filter(Boolean).join(', ');
-    const totalPartidas = rankingTimes.reduce((acc, t) => acc + t.vitorias, 0);
-    const campeao = timesOrdenados[0];
+  const ehOcorrencia = (texto: string) =>
+    texto.startsWith('✏️') ||
+    texto.startsWith('🔄') ||
+    texto.startsWith('🗑️') ||
+    texto.startsWith('❄️ Time') && texto.includes('congelado') ||
+    texto.startsWith('📋') && !texto.startsWith('📋 Times formados');
 
-    linhas.push('🏐 RELATÓRIO DA PELADA — MATCHPOINT V.P');
-    if (eventos.length > 0) {
-      const primeiro = eventos[0].hora;
-      const ultimo = eventos[eventos.length - 1].hora;
-      linhas.push(
-        `Data: ${new Date(primeiro).toLocaleDateString('pt-BR')} · Início: ${formatarHora(primeiro)} · Último registro: ${formatarHora(ultimo)}`
-      );
+  const gerarRelatorio = () => {
+    const partidas: Registro[] = [];
+    const ocorrencias: Registro[] = [];
+    let ocorrenciasDaUltimaPartida = 0;
+
+    for (const e of eventos) {
+      if (e.texto.startsWith('🏆')) {
+        const m = e.texto.match(/^🏆 (Time \d+ \([^)]*\)) venceu o (Time \d+ \([^)]*\))/);
+        partidas.push({ hora: e.hora, texto: m ? `${m[1]} venceu ${m[2]}` : e.texto });
+        ocorrenciasDaUltimaPartida = 0;
+      } else if (e.texto.startsWith('↩️')) {
+        partidas.pop();
+        if (ocorrenciasDaUltimaPartida > 0) {
+          ocorrencias.splice(ocorrencias.length - ocorrenciasDaUltimaPartida, ocorrenciasDaUltimaPartida);
+        }
+        ocorrenciasDaUltimaPartida = 0;
+      } else if (ehOcorrencia(e.texto)) {
+        ocorrencias.push({ hora: e.hora, texto: e.texto });
+        if (e.texto.startsWith('❄️')) ocorrenciasDaUltimaPartida += 1;
+      }
     }
-    linhas.push(`Jogadores por time: ${jogadoresPorTime}`);
-    linhas.push(`Regras: ${regrasAtivas || 'sem regras extras'}`);
-    linhas.push('');
-    linhas.push('📊 RESUMO');
-    linhas.push(`Partidas disputadas: ${totalPartidas}`);
-    if (campeao) {
-      linhas.push(
-        `Time com mais vitórias: Time ${campeao.numero} — ${campeao.vitorias} (${campeao.jogadores.map((j) => j.nome).join(', ')})`
-      );
-    }
-    linhas.push('');
-    linhas.push('🥇 RANKING DE JOGADORES');
-    if (gruposJogadores.length === 0) {
-      linhas.push('Nenhum dado ainda.');
+
+    const linhas: string[] = [];
+    linhas.push(`📋 PARTIDAS (${partidas.length})`);
+    if (partidas.length === 0) {
+      linhas.push('Nenhuma partida registrada.');
     } else {
-      let pos = 1;
-      gruposJogadores.forEach((g) => {
-        linhas.push(
-          `${pos}º ${g.jogadores.map((j) => j.nome).join(' · ')} — ${g.vitorias} vitória${g.vitorias !== 1 ? 's' : ''}`
-        );
-        pos += g.jogadores.length;
-      });
+      partidas.forEach((p, i) => linhas.push(`${i + 1}. ${formatarHora(p.hora)} · ${p.texto}`));
     }
-    linhas.push('');
-    linhas.push('🕒 LINHA DO TEMPO');
-    if (eventos.length === 0) {
-      linhas.push('Nenhum evento registrado.');
-    } else {
-      eventos.forEach((e) => linhas.push(`${formatarHora(e.hora)} — ${e.texto}`));
+
+    if (ocorrencias.length > 0) {
+      linhas.push('');
+      linhas.push(`⚠️ OCORRÊNCIAS (${ocorrencias.length})`);
+      ocorrencias.forEach((o) => linhas.push(`${formatarHora(o.hora)} · ${o.texto}`));
     }
+
     return linhas.join('\n');
   };
 
@@ -354,8 +352,8 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', alignItems: 'center' },
   modalBox: { backgroundColor: '#0c1a35', borderRadius: 16, padding: 20, width: '92%', maxHeight: '85%', borderWidth: 1, borderColor: '#f5c000' },
   modalTitulo: { color: '#f5c000', fontWeight: 'bold', fontSize: 18, textAlign: 'center', marginBottom: 12 },
-  relatorioScroll: { backgroundColor: '#050d1a', borderRadius: 10, padding: 12, marginBottom: 12, maxHeight: 420 },
-  relatorioTexto: { color: '#e2e8f0', fontSize: 13, lineHeight: 20 },
+  relatorioScroll: { backgroundColor: '#050d1a', borderRadius: 10, padding: 14, marginBottom: 12, maxHeight: 420 },
+  relatorioTexto: { color: '#e2e8f0', fontSize: 14, lineHeight: 24 },
   modalBtns: { flexDirection: 'row', gap: 12 },
   modalBtnCompartilhar: { flex: 1, backgroundColor: '#00c853', borderRadius: 8, paddingVertical: 12, alignItems: 'center' },
   modalBtnCompartilharText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
